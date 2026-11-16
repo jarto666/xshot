@@ -1,0 +1,26 @@
+# XShot
+
+> XShot is a free, open source menu bar app for macOS that combines screenshots, scrolling captures and screen recording in one tool, with an annotation editor and a history of everything captured. Requires macOS 26 or later.
+
+## What it does
+
+- Screenshots: drag an area or click a window; the screen freezes during selection so menus and hover states are kept. Full screen capture is also available.
+- Scrolling capture: select an area, scroll down, and XShot stitches one tall image, leaving sticky headers and footers out.
+- Screen recording: an area or the whole screen, with system audio, microphone, visible mouse clicks and an optional round camera bubble. A small floating bar stops or discards the recording.
+- Editor: arrows, lines, rectangles, ellipses, text, numbered steps, highlighter, pen, blur, pixelate, crop, and a gradient backdrop with padding, rounded corners and shadow. The original capture is kept, so annotations can be moved or removed later.
+- After capture: the result is copied to the clipboard and shown as a card in the corner of the screen that can be dragged into any app; cards hide on their own.
+- History: every screenshot and recording in one window.
+- Video tools: trim, export GIF, compress to 720p.
+- Global shortcuts, all configurable. Defaults: Control-1 screenshot, Control-2 scrolling capture, Control-3 record area, Control-4 record screen.
+
+## Facts
+
+- Platform: macOS 26 or later (Apple silicon and Intel as built by the user).
+- Price: free.
+- Built with Swift, AppKit, SwiftUI and ScreenCaptureKit. Updates are delivered with Sparkle.
+- Permissions: Screen Recording is required; Microphone and Camera only if those options are turned on.
+- Captures are stored locally in ~/Library/Application Support/XShot. Nothing is uploaded.
+
+## Links
+
+- Website: https://xshot.dev/

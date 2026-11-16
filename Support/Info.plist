@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>XShot</string>
+    <key>CFBundleDisplayName</key>
+    <string>XShot</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.xshot.app</string>
+    <key>CFBundleExecutable</key>
+    <string>XShot</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>XShot records your microphone when you turn it on for screen recordings.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>XShot shows your camera in a bubble on screen recordings.</string>
+</dict>
+</plist>
