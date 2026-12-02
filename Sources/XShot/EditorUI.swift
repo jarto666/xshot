@@ -21,6 +21,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var textField: NSTextField?
     private var editingID: UUID?
     private var textPoint = CGPoint.zero
+    /// The sheet as it was when the current drag began. Dragging a mark past the edge must not resize
+    /// the sheet under the pointer; it widens once, on release.
+    private var frozen: Renderer.Geometry?
 
     init(model: EditorModel) {
         self.model = model
@@ -52,7 +55,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var cropMode: Bool { model.tool == .crop }
 
     private var layout: Layout {
-        let g = model.renderer.geometry(model.doc, cropMode: cropMode)
+        let g = frozen ?? model.renderer.geometry(model.doc, cropMode: cropMode)
         let avail = CGSize(width: max(bounds.width - 64, 10), height: max(bounds.height - 144, 10))
         let s = min(avail.width / g.canvas.width, avail.height / g.canvas.height, 1)
         let origin = CGPoint(x: ((bounds.width - g.canvas.width * s) / 2).rounded(),
@@ -97,7 +100,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ctx.saveGState()
         ctx.translateBy(x: l.origin.x, y: l.origin.y)
         ctx.scaleBy(x: l.scale, y: l.scale)
-        model.renderer.draw(doc, in: ctx, cropMode: cropMode, shadowScale: l.scale)
+        model.renderer.draw(doc, in: ctx, cropMode: cropMode, shadowScale: l.scale, frozen: frozen)
         ctx.restoreGState()
 
         if cropMode {
@@ -140,6 +143,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
         let l = layout
         let p = toImage(convert(event.locationInWindow, from: nil), l)
+        if !cropMode { frozen = l.g }
         switch model.tool {
         case .select:
             if let i = model.selectedIndex, model.doc.annotations[i].hasEndpoints {
@@ -231,6 +235,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         model.dropCheckpointIfUnchanged()
         drag = .none
+        frozen = nil
+        needsDisplay = true
     }
 
     // MARK: Keyboard

@@ -44,6 +44,23 @@ enum SelfTest {
         print("document round trip: \(roundTrip ? "ok" : "FAILED")")
         ok = ok && roundTrip
 
+        // An arrow running past the right and bottom edges widens the exported picture; a blur does not.
+        var wide = EditDocument()
+        wide.annotations = [
+            Annotation(kind: .arrow, start: CGPoint(x: 600, y: 400), end: CGPoint(x: CGFloat(page.width) + 200, y: CGFloat(page.height) + 100),
+                       color: RGBA.palette[0], width: 6),
+            Annotation(kind: .blur, start: CGPoint(x: -300, y: -300), end: CGPoint(x: 200, y: 200), color: RGBA.palette[0], width: 6),
+        ]
+        let wideGeometry = renderer.geometry(wide, cropMode: false)
+        let wideOut = renderer.export(wide)
+        if let wideOut { ImageFiles.write(wideOut, to: outputDir.appendingPathComponent("editor-wide.png")) }
+        let grows = wideGeometry.crop.minX == 0 && wideGeometry.crop.minY == 0
+            && wideGeometry.crop.maxX > CGFloat(page.width) + 200 && wideGeometry.crop.maxY > CGFloat(page.height) + 100
+            && wideOut?.width == Int(wideGeometry.crop.width)
+            && renderer.geometry(EditDocument(), cropMode: false).crop.size == renderer.size
+        print("canvas grows for marks past the edge: \(grows ? "ok" : "FAILED")")
+        ok = ok && grows
+
         // Shortcuts saved before mouse buttons existed have no "mouseButton" field and must still load.
         let oldShortcut = try? JSONDecoder().decode(Shortcut.self, from: Data(#"{"keyCode":18,"modifiers":4096,"key":"1"}"#.utf8))
         let mouse = Shortcut(keyCode: -1, modifiers: 0, key: "Mouse 4", mouseButton: 3)

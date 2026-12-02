@@ -33,6 +33,16 @@ struct Annotation: Codable, Equatable, Identifiable {
     var text = ""
     var number = 0
 
+    /// Marks drawn on top of the picture, which may run past its edge and then widen the canvas.
+    /// Highlight, blur and pixelate only make sense over the picture itself.
+    var growsCanvas: Bool { ![.highlight, .blur, .pixelate].contains(kind) }
+
+    /// Everything the mark paints, with room for the stroke and the arrow head.
+    var paintedBounds: CGRect {
+        let reach = hasEndpoints ? max(width * 3, 12) : max(width, 6)
+        return bounds.insetBy(dx: -reach, dy: -reach)
+    }
+
     var hasEndpoints: Bool { ![.text, .counter, .pen].contains(kind) }
     var fontSize: CGFloat { width * 6 }
     var counterRadius: CGFloat { width * 4.5 }
@@ -186,7 +196,11 @@ final class Renderer {
     }
 
     struct Geometry {
+        /// The sheet that is shown and exported, in image pixels: the kept part of the picture,
+        /// widened to hold marks that run past its edge.
         let crop: CGRect
+        /// The part of the picture that is kept. Equal to `crop` unless marks widened the sheet.
+        let image: CGRect
         let pad: CGFloat
         var canvas: CGSize { CGSize(width: crop.width + pad * 2, height: crop.height + pad * 2) }
     }
@@ -194,16 +208,59 @@ final class Renderer {
     /// `cropMode` shows the whole image without the backdrop, the way the crop tool needs it.
     func geometry(_ doc: EditDocument, cropMode: Bool) -> Geometry {
         let full = CGRect(origin: .zero, size: size)
-        let crop = cropMode ? full : (doc.crop?.intersection(full) ?? full)
+        let image = cropMode ? full : (doc.crop?.intersection(full) ?? full)
+        var sheet = image
+        if !cropMode {
+            // A mark that reaches the sheet widens it. Repeat, since one widening can bring another
+            // mark into reach. Marks nowhere near the kept picture stay cut off, as a crop intends.
+            let marks = doc.annotations.filter(\.growsCanvas).map(\.paintedBounds)
+            var grew = true
+            while grew {
+                grew = false
+                for b in marks where b.intersects(sheet) && !sheet.contains(b) {
+                    sheet = sheet.union(b)
+                    grew = true
+                }
+            }
+            sheet = sheet.integral
+        }
         let decorated = doc.background.enabled && !cropMode
-        let pad = decorated ? (doc.background.padding * max(crop.width, crop.height)).rounded() : 0
-        return Geometry(crop: crop, pad: pad)
+        let pad = decorated ? (doc.background.padding * max(sheet.width, sheet.height)).rounded() : 0
+        return Geometry(crop: sheet, image: image, pad: pad)
+    }
+
+    private var fillCache: [String: CGColor] = [:]
+
+    /// Colour for the widened part of the sheet: the commonest corner colour of the kept picture, so
+    /// the extension blends into a screenshot with a plain background.
+    private func fillColor(for image: CGRect) -> CGColor {
+        let key = "\(image)"
+        if let cached = fillCache[key] { return cached }
+        var counts: [[UInt8]: Int] = [:]
+        var order: [[UInt8]] = []
+        for (x, y) in [(image.minX, image.minY), (image.maxX - 1, image.minY),
+                       (image.minX, image.maxY - 1), (image.maxX - 1, image.maxY - 1)] {
+            var px = [UInt8](repeating: 0, count: 4)
+            guard let corner = original.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+                  let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { continue }
+            ctx.draw(corner, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            if counts[px] == nil { order.append(px) }
+            counts[px, default: 0] += 1
+        }
+        let best = order.max { counts[$0]! < counts[$1]! } ?? [255, 255, 255, 255]
+        let color = CGColor(srgbRed: CGFloat(best[0]) / 255, green: CGFloat(best[1]) / 255, blue: CGFloat(best[2]) / 255, alpha: 1)
+        fillCache[key] = color
+        return color
     }
 
     /// `ctx` must have a top-left origin with one unit per canvas pixel.
     /// `shadowScale` is the context's scale, because shadows ignore the transform.
-    func draw(_ doc: EditDocument, in ctx: CGContext, cropMode: Bool, shadowScale: CGFloat) {
-        let g = geometry(doc, cropMode: cropMode)
+    /// `frozen` keeps the sheet as it was when a drag began: the mark being dragged is then drawn past
+    /// the sheet's edge instead of resizing the sheet under the pointer.
+    func draw(_ doc: EditDocument, in ctx: CGContext, cropMode: Bool, shadowScale: CGFloat, frozen: Geometry? = nil) {
+        let g = frozen ?? geometry(doc, cropMode: cropMode)
         let bg = doc.background
         let decorated = bg.enabled && !cropMode
         let full = CGRect(origin: .zero, size: size)
@@ -235,10 +292,22 @@ final class Renderer {
             ctx.restoreGState()
         }
 
+        ctx.saveGState()
         ctx.addPath(frame)
         ctx.clip()
+        if g.crop != g.image {
+            ctx.setFillColor(fillColor(for: g.image))
+            ctx.fill(g.crop)
+        }
+        ctx.clip(to: g.image)
         drawFlipped(original, in: full, ctx)
-        for annotation in doc.annotations { draw(annotation, in: ctx) }
+        ctx.restoreGState()
+
+        if frozen == nil {
+            ctx.addPath(frame)
+            ctx.clip()
+        }
+        for annotation in doc.annotations { draw(annotation, in: ctx, picture: g.image) }
         ctx.restoreGState()
     }
 
@@ -271,7 +340,8 @@ final class Renderer {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    func draw(_ a: Annotation, in ctx: CGContext) {
+    /// `picture` is the kept part of the image: blur and pixelate never show anything outside it.
+    func draw(_ a: Annotation, in ctx: CGContext, picture: CGRect) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.setStrokeColor(a.color.cg)
@@ -319,7 +389,7 @@ final class Renderer {
 
         case .blur, .pixelate:
             guard let image = a.kind == .blur ? blurred : pixelated else { return }
-            ctx.clip(to: rect)
+            ctx.clip(to: rect.intersection(picture))
             drawFlipped(image, in: CGRect(origin: .zero, size: size), ctx)
 
         case .pen:
