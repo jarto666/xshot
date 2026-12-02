@@ -248,7 +248,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case 36, 76:
             if cropMode { model.tool = .select }
         default:
-            if let ch = event.charactersIgnoringModifiers?.lowercased().first,
+            if let ch = event.usKey?.first,
                let tool = Tool.allCases.first(where: { $0.key == ch }) {
                 model.tool = tool
             } else {
@@ -539,7 +539,7 @@ final class EditorWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if !(firstResponder is NSTextView), mods.contains(.command),
-           let key = event.charactersIgnoringModifiers?.lowercased() {
+           let key = event.usKey {
             switch key {
             case "z":
                 if mods.contains(.shift) { model.redo() } else { model.undo() }
@@ -564,8 +564,11 @@ final class EditorWindow: NSWindow {
 final class EditorWindows: NSObject, NSWindowDelegate {
     static let shared = EditorWindows()
     private var windows: [UUID: EditorWindow] = [:]
+    /// The app the user was in before the editor came up, to hand focus back after Copy.
+    private var cameFrom: [UUID: NSRunningApplication] = [:]
 
     func open(_ item: LibraryItem) {
+        if let front = NSWorkspace.shared.frontmostApplication, front != .current { cameFrom[item.id] = front }
         if windows[item.id] == nil {
             guard let original = ImageFiles.load(item.originalURL) else {
                 showError("The original capture is missing")
@@ -584,12 +587,20 @@ final class EditorWindows: NSObject, NSWindowDelegate {
         guard let window = notification.object as? EditorWindow else { return }
         window.model.commit()
         windows[window.model.item.id] = nil
+        cameFrom[window.model.item.id] = nil
     }
 
-    static func copy(_ model: EditorModel) {
+    /// Copy finishes the edit: the result goes to the clipboard, the editor closes and the app the
+    /// user came from is in front again, ready for a paste.
+    private func copyAndClose(_ model: EditorModel) {
         model.commit()
         if let item = Library.shared.item(model.item.id) { ItemActions.copy(item) }
+        let back = cameFrom[model.item.id]
+        windows[model.item.id]?.close()
+        back?.activate()
     }
+
+    static func copy(_ model: EditorModel) { shared.copyAndClose(model) }
 
     static func saveAs(_ model: EditorModel) {
         model.commit()

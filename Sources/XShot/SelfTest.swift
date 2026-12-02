@@ -44,6 +44,23 @@ enum SelfTest {
         print("document round trip: \(roundTrip ? "ok" : "FAILED")")
         ok = ok && roundTrip
 
+        // Shortcuts saved before mouse buttons existed have no "mouseButton" field and must still load.
+        let oldShortcut = try? JSONDecoder().decode(Shortcut.self, from: Data(#"{"keyCode":18,"modifiers":4096,"key":"1"}"#.utf8))
+        let mouse = Shortcut(keyCode: -1, modifiers: 0, key: "Mouse 4", mouseButton: 3)
+        let mouseBack = try? JSONDecoder().decode(Shortcut.self, from: JSONEncoder().encode(mouse))
+        let shortcutsOK = oldShortcut?.display == "⌃1" && oldShortcut?.mouseButton == nil && mouseBack == mouse
+        // Editor shortcuts go by key position, so they work on any keyboard layout.
+        func key(_ code: UInt16, _ typed: String) -> String? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                             context: nil, characters: typed, charactersIgnoringModifiers: typed, isARepeat: false,
+                             keyCode: code)?.usKey
+        }
+        let layoutOK = key(8, "с") == "c" && key(6, "я") == "z" && key(1, "ы") == "s" && key(13, "ц") == "w"
+        print("layout-independent keys: \(layoutOK ? "ok" : "FAILED")")
+        ok = ok && layoutOK
+        print("shortcut storage: \(shortcutsOK ? "ok" : "FAILED")")
+        ok = ok && shortcutsOK
+
         // Scroll stitching: a tall page seen through a 600 px window with a sticky header.
         let tall = makePage(width: 800, height: 3000, seed: 7)
         let viewport = 600, header = 60

@@ -37,6 +37,23 @@ enum ScreenCapturer {
         try await capture(filter: displayFilter(for: screen), rect: rect)
     }
 
+    /// Whole-display captures of several screens at once, from a single content query, so the
+    /// selection overlay comes up as fast as possible. A screen that fails comes back as nil.
+    static func captureDisplays(_ screens: [NSScreen]) async -> [CGImage?] {
+        guard let content = try? await content() else { return screens.map { _ in nil } }
+        let own = content.applications.filter { $0.processID == getpid() }
+        return await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for (i, screen) in screens.enumerated() {
+                guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { continue }
+                let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+                group.addTask { (i, try? await capture(filter: filter, rect: nil)) }
+            }
+            var out = [CGImage?](repeating: nil, count: screens.count)
+            for await (i, image) in group { out[i] = image }
+            return out
+        }
+    }
+
     /// Captures one window on its own, without whatever overlaps it.
     static func captureWindow(id: CGWindowID) async throws -> CGImage {
         let content = try await content()

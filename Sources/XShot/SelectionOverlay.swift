@@ -47,6 +47,12 @@ final class SelectionController {
     private var completion: ((SelectionResult?) -> Void)?
     private var windows: [NSPanel] = []
     private var escHotKey: UInt32?
+    private var views: [SelectionView] = []
+    /// Watches presses that land in other apps: a press made before the overlay is on screen.
+    private var pressMonitor: Any?
+    /// Where such a press went down, in Cocoa screen coordinates.
+    private var earlyPress: CGPoint?
+    private weak var earlyDragView: SelectionView?
 
     init(mode: SelectionMode, completion: @escaping (SelectionResult?) -> Void) {
         self.mode = mode
@@ -56,11 +62,15 @@ final class SelectionController {
     @MainActor
     func start() async {
         let screens = NSScreen.screens
-        var shots: [CGImage?] = []
-        for screen in screens {
-            // Screenshots select on a frozen frame so menus and hover states survive.
-            shots.append(mode == .screenshot ? try? await ScreenCapturer.captureDisplay(screen: screen) : nil)
+        // The overlay takes a moment to come up. A press made in that gap goes to the app underneath,
+        // and so does the rest of that drag, so follow it from outside and hand it to the overlay.
+        pressMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+            [weak self] event in self?.pressElsewhere(event)
         }
+        // Screenshots select on a frozen frame so menus and hover states survive.
+        let shots: [CGImage?] = mode == .screenshot ? await ScreenCapturer.captureDisplays(screens)
+                                                    : screens.map { _ in nil }
+        guard completion != nil else { return }
         let infos = WindowInfo.onScreen()
         let mouseScreen = NSScreen.withMouse
         for (screen, shot) in zip(screens, shots) {
@@ -86,6 +96,8 @@ final class SelectionController {
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
             panel.contentView = container
+            panel.selectionView = view
+            views.append(view)
             panel.orderFrontRegardless()
             if screen == mouseScreen {
                 panel.makeKey()
@@ -96,11 +108,38 @@ final class SelectionController {
         escHotKey = HotKeyCenter.shared.register(keyCode: kVK_Escape, modifiers: 0) { [weak self] in
             self?.finish(nil)
         }
+        // The button is already down: carry on that drag from where it started.
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            let start = earlyPress ?? NSEvent.mouseLocation
+            let view = views.first { NSMouseInRect(start, $0.screenFrame, false) } ?? views.first { $0.screenFrame == mouseScreen.frame }
+            earlyDragView = view
+            view?.begin(atScreenPoint: start)
+            view?.drag(toScreenPoint: NSEvent.mouseLocation)
+        }
+        earlyPress = nil
+    }
+
+    private func pressElsewhere(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            if views.isEmpty { earlyPress = NSEvent.mouseLocation }
+        case .leftMouseDragged:
+            earlyDragView?.drag(toScreenPoint: NSEvent.mouseLocation)
+        case .leftMouseUp:
+            earlyPress = nil
+            let view = earlyDragView
+            earlyDragView = nil
+            view?.end(allowWindowClick: false)
+        default: break
+        }
     }
 
     func finish(_ result: SelectionResult?) {
         if let escHotKey { HotKeyCenter.shared.unregister(escHotKey) }
         escHotKey = nil
+        if let pressMonitor { NSEvent.removeMonitor(pressMonitor) }
+        pressMonitor = nil
+        views = []
         windows.forEach { $0.orderOut(nil) }
         windows = []
         NSCursor.arrow.set()
@@ -112,6 +151,20 @@ final class SelectionController {
 
 private final class SelectionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    weak var selectionView: SelectionView?
+
+    // Clicks go straight to the selection view. At the top edge of the screen the pointer is reported
+    // one point above the content view, so hit testing finds nothing there and the press would be lost.
+    override func sendEvent(_ event: NSEvent) {
+        guard let view = selectionView else { return super.sendEvent(event) }
+        switch event.type {
+        case .leftMouseDown: view.mouseDown(with: event)
+        case .leftMouseDragged: view.mouseDragged(with: event)
+        case .leftMouseUp: view.mouseUp(with: event)
+        case .rightMouseDown: view.rightMouseDown(with: event)
+        default: super.sendEvent(event)
+        }
+    }
 }
 
 private final class SelectionView: NSView {
@@ -171,7 +224,21 @@ private final class SelectionView: NSView {
 
     // MARK: Events
 
-    private func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+    var screenFrame: CGRect { screen.frame }
+
+    private func clamped(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.x, 0), bounds.maxX), y: min(max(p.y, 0), bounds.maxY))
+    }
+
+    private func point(_ e: NSEvent) -> CGPoint { clamped(convert(e.locationInWindow, from: nil)) }
+
+    /// Cocoa screen coordinates (bottom-left origin) to this view's.
+    private func point(screen p: CGPoint) -> CGPoint {
+        clamped(CGPoint(x: p.x - screen.frame.minX, y: screen.frame.maxY - p.y))
+    }
+
+    func begin(atScreenPoint p: CGPoint) { begin(at: point(screen: p)) }
+    func drag(toScreenPoint p: CGPoint) { drag(to: point(screen: p)) }
 
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
@@ -188,25 +255,29 @@ private final class SelectionView: NSView {
         needsDisplay = true
     }
 
-    override func mouseDown(with event: NSEvent) {
-        dragStart = point(event)
-        dragCurrent = dragStart
+    override func mouseDown(with event: NSEvent) { begin(at: point(event)) }
+    override func mouseDragged(with event: NSEvent) { drag(to: point(event)) }
+    override func mouseUp(with event: NSEvent) { end(allowWindowClick: true) }
+
+    private func begin(at p: CGPoint) {
+        dragStart = p
+        dragCurrent = p
         dragging = false
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        let p = point(event)
+    private func drag(to p: CGPoint) {
+        guard dragStart != nil else { return }
         cursor = p
         dragCurrent = p
         if let s = dragStart, hypot(p.x - s.x, p.y - s.y) > 3 { dragging = true }
         needsDisplay = true
     }
 
-    override func mouseUp(with event: NSEvent) {
+    func end(allowWindowClick: Bool) {
         defer { dragStart = nil; dragCurrent = nil; dragging = false; needsDisplay = true }
         if dragging, let r = activeRect, r.width >= 8, r.height >= 8 {
             controller?.finish(SelectionResult(screen: screen, rect: r, windowID: nil, frozen: frozen))
-        } else if !dragging, let w = hover {
+        } else if allowWindowClick, !dragging, let w = hover {
             let r = hoverRect(w).integral
             guard r.width >= 8, r.height >= 8 else { return }
             controller?.finish(SelectionResult(screen: screen, rect: r, windowID: w.id, frozen: frozen))

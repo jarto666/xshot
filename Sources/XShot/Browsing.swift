@@ -134,13 +134,16 @@ private struct StackCard: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Thumb(item: item)
+                .scaleEffect(hover ? 1.06 : 1)
                 .frame(width: PreviewStack.cardSize.width, height: PreviewStack.cardSize.height)
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { ItemActions.open(item) }
+                .onTapGesture { ItemActions.open(item) }
                 .onDrag { NSItemProvider(contentsOf: item.fileURL) ?? NSItemProvider() }
-            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 46)
+            Color.black.opacity(hover ? 0.18 : 0)
+                .allowsHitTesting(false)
+            LinearGradient(colors: [.clear, .black.opacity(hover ? 0.75 : 0.45)], startPoint: .top, endPoint: .bottom)
+                .frame(height: hover ? 58 : 40)
                 .allowsHitTesting(false)
             HStack(spacing: 0) {
                 action("doc.on.doc", "Copy") { ItemActions.copy(item) }
@@ -152,28 +155,24 @@ private struct StackCard: View {
                 KindBadge(item: item)
             }
             .padding(.horizontal, 6)
-            .padding(.bottom, 4)
+            .padding(.bottom, hover ? 6 : 4)
+            .opacity(hover ? 1 : 0.8)
         }
         .overlay(alignment: .topTrailing) {
-            Button { PreviewStack.shared.dismiss(item.id) } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 20, height: 20)
-                    .background(.black.opacity(0.55), in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.25)))
-                    .contentShape(Circle())
+            CardButton(symbol: "xmark", help: "Dismiss (stays in history)", plate: true) {
+                PreviewStack.shared.dismiss(item.id)
             }
-            .buttonStyle(.plain)
-            .help("Dismiss (stays in history)")
-            .padding(7)
+            .padding(6)
+            .opacity(hover ? 1 : 0)
         }
         .frame(width: PreviewStack.cardSize.width, height: PreviewStack.cardSize.height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.22)))
-        .shadow(color: .black.opacity(0.35), radius: 9, y: 4)
-        .scaleEffect(hover ? 1.025 : 1)
-        .animation(.spring(duration: 0.25), value: hover)
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(.white.opacity(hover ? 0.6 : 0.22), lineWidth: hover ? 1.5 : 1))
+        .shadow(color: .black.opacity(hover ? 0.5 : 0.35), radius: hover ? 16 : 9, y: hover ? 8 : 4)
+        .scaleEffect(hover ? 1.035 : 1)
+        .offset(y: hover ? -2 : 0)
+        .animation(.spring(duration: 0.28, bounce: 0.25), value: hover)
         .onHover { inside in
             hover = inside
             if inside { PreviewStack.shared.hold(item.id) } else { PreviewStack.shared.scheduleDismiss(item.id) }
@@ -182,16 +181,44 @@ private struct StackCard: View {
     }
 
     private func action(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        CardButton(symbol: symbol, help: help, plate: false, action: action)
+    }
+}
+
+/// An icon button on a preview card: lights up and grows a little under the pointer, dips when pressed.
+private struct CardButton: View {
+    let symbol: String
+    let help: String
+    /// Keeps a dark plate behind the icon even at rest (for the close button over a bright picture).
+    let plate: Bool
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: plate ? 9 : 12, weight: plate ? .bold : .semibold))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.5), radius: 2)
-                .frame(width: 30, height: 26)
+                .frame(width: plate ? 22 : 30, height: plate ? 22 : 26)
+                .background(hover ? Color.white.opacity(0.28) : (plate ? Color.black.opacity(0.55) : Color.clear),
+                            in: RoundedRectangle(cornerRadius: plate ? 11 : 8, style: .continuous))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardButtonStyle())
+        .scaleEffect(hover ? 1.12 : 1)
+        .animation(.spring(duration: 0.2), value: hover)
+        .onHover { hover = $0 }
         .help(help)
+    }
+}
+
+private struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.86 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(.spring(duration: 0.15), value: configuration.isPressed)
     }
 }
 

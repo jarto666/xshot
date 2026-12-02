@@ -33,7 +33,9 @@ if [ -n "${XSHOT_FEED_URL:-}" ] && [ -n "${XSHOT_PUBLIC_KEY:-}" ]; then
 fi
 
 IDENTITY="${XSHOT_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID/ {print $2; exit}')}"
-if [ -n "$IDENTITY" ]; then
+# XSHOT_SIGN_IDENTITY=- forces ad hoc. Use it for a build handed to someone else before there is a
+# Developer ID: an Apple Development signature is only good on the developer's own Macs.
+if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
     # Hardened runtime, inside out: Sparkle's helpers, the framework, then the app.
     SIGN=(codesign --force --timestamp --options runtime --sign "$IDENTITY")
     "${SIGN[@]}" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"

@@ -157,6 +157,13 @@ enum ItemActions {
         }
     }
 
+    /// Puts a fresh capture on the clipboard straight from memory, before it is saved anywhere.
+    static func copy(image: CGImage) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))])
+    }
+
     static func copy(_ item: LibraryItem) {
         let pb = NSPasteboard.general
         pb.clearContents()

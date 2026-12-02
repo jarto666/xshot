@@ -11,6 +11,9 @@ struct Shortcut: Codable, Equatable {
     var modifiers: Int
     /// What to show for the key: "1", "H", "F5", "Space".
     var key: String
+    /// Set when the trigger is a mouse button instead of a key: 2 is the middle button, 3 and up are
+    /// the side and extra buttons (shown as "Mouse 3", "Mouse 4", ...). `keyCode` is unused then.
+    var mouseButton: Int?
 
     var flags: NSEvent.ModifierFlags {
         var f: NSEvent.ModifierFlags = []
@@ -37,24 +40,39 @@ struct Shortcut: Codable, Equatable {
         kVK_F11: "F11", kVK_F12: "F12",
     ]
 
-    init(keyCode: Int, modifiers: Int, key: String) {
+    init(keyCode: Int, modifiers: Int, key: String, mouseButton: Int? = nil) {
         self.keyCode = keyCode
         self.modifiers = modifiers
         self.key = key
+        self.mouseButton = mouseButton
     }
 
-    /// Nil when the key press cannot be a global shortcut (a plain letter with no ⌘, ⌃ or ⌥).
-    init?(event: NSEvent) {
-        let flags = event.modifierFlags
+    static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> Int {
         var mods = 0
         if flags.contains(.control) { mods |= controlKey }
         if flags.contains(.option) { mods |= optionKey }
         if flags.contains(.shift) { mods |= shiftKey }
         if flags.contains(.command) { mods |= cmdKey }
+        return mods
+    }
+
+    /// A press of the middle, side or extra mouse button, with or without modifiers.
+    /// Nil for the left and right buttons.
+    init?(mouseEvent event: NSEvent) {
+        let button = event.buttonNumber
+        guard button >= 2 else { return nil }
+        self.init(keyCode: -1, modifiers: Self.carbonModifiers(event.modifierFlags),
+                  key: "Mouse \(button + 1)", mouseButton: button)
+    }
+
+    /// Nil when the key press cannot be a global shortcut (a plain letter with no ⌘, ⌃ or ⌥).
+    init?(event: NSEvent) {
+        let mods = Self.carbonModifiers(event.modifierFlags)
         let code = Int(event.keyCode)
         let isFunctionKey = Self.named[code]?.hasPrefix("F") == true
         guard mods & (cmdKey | controlKey | optionKey) != 0 || isFunctionKey else { return nil }
-        let name = Self.named[code] ?? event.characters(byApplyingModifiers: [])?.uppercased() ?? ""
+        let name = Self.named[code] ?? event.usKey?.uppercased()
+            ?? event.characters(byApplyingModifiers: [])?.uppercased() ?? ""
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.init(keyCode: code, modifiers: mods, key: name)
     }
@@ -97,6 +115,9 @@ final class Hotkeys: ObservableObject {
 
     private var tokens: [UInt32] = []
     private var monitor: Any?
+    private var recordingMouseMonitor: Any?
+    /// Mouse-button shortcuts are watched with event monitors: Carbon hotkeys only cover keys.
+    private var mouseMonitors: [Any] = []
     private let defaults = UserDefaults.standard
 
     private init() {
@@ -139,15 +160,35 @@ final class Hotkeys: ObservableObject {
     private func unregister() {
         tokens.forEach(HotKeyCenter.shared.unregister)
         tokens = []
+        mouseMonitors.forEach(NSEvent.removeMonitor)
+        mouseMonitors = []
     }
 
     private func register() {
         unregister()
-        for (action, shortcut) in shortcuts {
+        for (action, shortcut) in shortcuts where shortcut.mouseButton == nil {
             tokens.append(HotKeyCenter.shared.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
                 self?.handlers[action]?()
             })
         }
+        guard shortcuts.values.contains(where: { $0.mouseButton != nil }) else { return }
+        // Global for presses over other apps, local for presses over XShot's own windows.
+        // A monitor only observes: the app under the pointer still gets the press as well.
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .otherMouseDown, handler: { [weak self] event in
+            self?.mousePressed(event)
+        }) { mouseMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown, handler: { [weak self] event in
+            self?.mousePressed(event) == true ? nil : event
+        }) { mouseMonitors.append(local) }
+    }
+
+    @discardableResult
+    private func mousePressed(_ event: NSEvent) -> Bool {
+        let mods = Shortcut.carbonModifiers(event.modifierFlags)
+        guard let action = shortcuts.first(where: { $0.value.mouseButton == event.buttonNumber && $0.value.modifiers == mods })?.key
+        else { return false }
+        handlers[action]?()
+        return true
     }
 
     // MARK: Recording a new shortcut
@@ -156,8 +197,20 @@ final class Hotkeys: ObservableObject {
         endRecording()
         unregister() // so pressing a current shortcut records it instead of firing it
         recording = action
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        // The pointer may be outside the Settings window when the mouse button is pressed.
+        recordingMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
+            guard let self, let action = self.recording, let shortcut = Shortcut(mouseEvent: event) else { return }
+            self.endRecording()
+            self.set(shortcut, for: action)
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] event in
             guard let self, let action = self.recording else { return event }
+            if event.type == .otherMouseDown {
+                guard let shortcut = Shortcut(mouseEvent: event) else { return event }
+                self.endRecording()
+                self.set(shortcut, for: action)
+                return nil
+            }
             switch Int(event.keyCode) {
             case kVK_Escape:
                 self.endRecording()
@@ -180,6 +233,8 @@ final class Hotkeys: ObservableObject {
         guard recording != nil else { return }
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let recordingMouseMonitor { NSEvent.removeMonitor(recordingMouseMonitor) }
+        recordingMouseMonitor = nil
         recording = nil
         register()
     }
@@ -378,7 +433,7 @@ private struct SettingsView: View {
                 }
             } footer: {
                 HStack {
-                    Text("Click a shortcut, then press the new keys. Delete removes it, Esc cancels.")
+                    Text("Click a shortcut, then press the new keys or a middle or side mouse button. Delete removes it, Esc cancels.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Restore Defaults") { hotkeys.restoreDefaults() }
@@ -421,7 +476,7 @@ private struct ShortcutField: View {
             Button {
                 if recording { hotkeys.endRecording() } else { hotkeys.beginRecording(action) }
             } label: {
-                Text(recording ? "Press keys…" : (shortcut?.display ?? "None"))
+                Text(recording ? "Press keys or button…" : (shortcut?.display ?? "None"))
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(recording ? Color.white : (shortcut == nil ? Color.secondary : Color.primary))
                     .frame(minWidth: 92)

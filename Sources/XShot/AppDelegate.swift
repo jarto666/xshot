@@ -285,11 +285,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func deliver(_ image: CGImage) {
+        // Clipboard first: saving a full-screen PNG takes a moment, and a paste right after the
+        // capture must already get the picture.
+        if Settings.copyAfterCapture { ItemActions.copy(image: image) }
         guard let item = Library.shared.addImage(image) else {
             showError("Could not save the screenshot")
             return
         }
-        if Settings.copyAfterCapture { ItemActions.copy(item) }
         PreviewStack.shared.push(item)
     }
 }
